@@ -1,4 +1,4 @@
-> **Production installation is disabled.** Use the [installer guide](docs/INSTALL-PREMIUM.md) for non-mutating diagnostics and isolated WebPhone installation. This repository is not the VCPhone Windows softphone.
+> **Production files-only installation is available.** See the [installer guide](docs/INSTALL-PREMIUM.md) for prerequisites, manual pilot activation, rollback, and isolated testing. This repository is not the VCPhone Windows softphone.
 
 # Viciphone Version 3.0
 

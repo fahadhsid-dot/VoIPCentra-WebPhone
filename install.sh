@@ -86,6 +86,14 @@ check() {
 }
 
 case "$MODE" in
+    --install-production)
+        if [[ "${VOIPCENTRA_TEST_MODE:-}" == "1" || "$EUID" != "0" ]]; then
+            echo "SAFETY STOP: Production mode requires root and no test-mode flags." >&2
+            exit 1
+        fi
+        exec python3 "$SOURCE/scripts/install-production.py"
+        ;;
+
     --check)
         check
         echo "READ ONLY: No changes made."
@@ -99,7 +107,7 @@ case "$MODE" in
             echo "SKIP: Existing installation will not be overwritten."
         else
             echo "PLAN: Copy WebPhone files into $TARGET"
-            echo "PLAN: Preserve approved Premium v1.0 defaults."
+            echo "PLAN: Fresh side-by-side install only; existing ViciPhone folders will not be changed."
         fi
         echo "VICIdial DB / SIP / WebRTC: No changes planned."
         ;;
@@ -311,8 +319,8 @@ case "$MODE" in
         ;;
 
     -h|--help)
-        echo "Usage: bash install.sh [--check|--dry-run|--check-compatibility|--check-vicidial|--menu|--backup|--install|--install-voipcentra|--install-original|--install-both]"
-        echo "Production installation is disabled. No-argument default: --check."
+        echo "Usage: bash install.sh [--check|--dry-run|--check-compatibility|--check-vicidial|--menu|--backup|--install|--install-voipcentra|--install-original|--install-both|--install-production]"
+        echo "Production requires explicit --install-production; agent traffic is never switched automatically."
         ;;
 
     *)

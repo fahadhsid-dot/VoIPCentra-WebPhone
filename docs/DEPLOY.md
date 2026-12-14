@@ -17,9 +17,9 @@ Original ViciPhone upstream files remain unmodified.
 
 # Deployment status
 
-Production installer and the retired theme workflow are not supported. See
-[the installer guide](INSTALL-PREMIUM.md) for read-only checks, isolated
-installation, and test recovery. Never replace an existing agent phone
+A fresh, side-by-side production install is supported; the retired theme workflow is not. See
+[the installer guide](INSTALL-PREMIUM.md) for read-only checks, production files-only installation,
+isolated installation, and test recovery. Never replace an existing agent phone
 directory or update the cluster WebPhone URL from an isolated test.
 
 Before approving live rollout, validate TLS and WSS, microphone permission,
