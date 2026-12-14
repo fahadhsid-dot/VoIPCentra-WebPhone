@@ -2,10 +2,22 @@
 set -euo pipefail
 
 REPO="https://github.com/vicimikec/ViciPhone.git"
-BRANCH="v3.0"
 EXPECTED="24e98fccfa7b7079fff970e02fca5f002ac1f2cc"
 
-SOURCE="${1:-/tmp/ViciPhone-Original-3.0}"
+ROOT="${VOIPCENTRA_TEST_ROOT:-}"
+SOURCE="$ROOT/.viciphone-original-source"
+if [[ "${VOIPCENTRA_TEST_MODE:-}" != "1" ||
+      ! "$ROOT" =~ ^/tmp/voipcentra-dual-[A-Za-z0-9._-]+$ ||
+      "$ROOT" == *..* || "$#" != 1 || "$1" != "$SOURCE" ]]; then
+    echo "SAFETY STOP: Source cache must be inside the isolated test directory." >&2
+    exit 1
+fi
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ "${VOIPCENTRA_LOCK_INHERITED:-}" != "1" ]]; then
+    exec python3 "$SCRIPT_DIR/secure-deployment-lock.py" "$ROOT" bash "$0" "$@"
+fi
+source "$SCRIPT_DIR/deployment-lock.sh"
+voipcentra_acquire_lock "$ROOT" || exit 1
 
 echo "=== ORIGINAL VICIPHONE SOURCE VERIFICATION ==="
 
@@ -14,7 +26,7 @@ command -v git >/dev/null || {
     exit 1
 }
 
-if [[ -d "$SOURCE/.git" ]]; then
+if [[ -d "$SOURCE/.git" && ! -L "$SOURCE" && ! -L "$SOURCE/.git" ]]; then
     echo "EXISTING SOURCE FOUND"
 
 elif [[ -e "$SOURCE" || -L "$SOURCE" ]]; then
@@ -33,11 +45,10 @@ else
     STAGING="$(mktemp -d "$PARENT/.viciphone-source.XXXXXXXX")"
     trap 'rm -rf -- "$STAGING"' EXIT
 
-    git clone --depth 1 --branch "$BRANCH" \
-        "$REPO" "$STAGING" || {
-        echo "ERROR: Clone failed"
-        exit 1
-    }
+    git -C "$STAGING" init --quiet
+    git -C "$STAGING" remote add origin "$REPO"
+    git -C "$STAGING" fetch --quiet --depth 1 origin "$EXPECTED"
+    git -C "$STAGING" checkout --quiet --detach FETCH_HEAD
 
     STAGED_COMMIT="$(git -C "$STAGING" rev-parse HEAD)"
     [[ "$STAGED_COMMIT" == "$EXPECTED" ]] || {
@@ -50,7 +61,7 @@ else
         exit 1
     }
 
-    mv -T -- "$STAGING" "$SOURCE"
+    python3 "$SCRIPT_DIR/atomic-publish.py" "$STAGING" "$SOURCE"
     trap - EXIT
 fi
 

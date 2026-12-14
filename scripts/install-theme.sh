@@ -9,8 +9,8 @@ echo
 echo "Use the new installer:"
 echo "  bash install.sh --check"
 echo "  bash install.sh --dry-run"
-echo "  bash install.sh --backup"
-echo "  bash install.sh --install"
+echo "  bash install.sh --help"
+echo "Production installation is disabled."
 echo
 echo "No changes made."
 exit 0

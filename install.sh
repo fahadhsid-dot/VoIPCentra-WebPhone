@@ -1,249 +1,322 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_URL="https://github.com/fahadhsid-dot/VoIPCentra-WebPhone.git"
-BRANCH="v3.0"
-INPUT_FQDN="${1:-}"
-TMP_DIR="/tmp/voipcentra_webphone_$$"
-
-cleanup() { rm -rf "$TMP_DIR"; }
-trap cleanup EXIT
-
-is_valid_fqdn() {
-  local d="${1:-}"
-  [[ -z "$d" ]] && return 1
-  [[ "$d" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] || return 1
-  [[ "$d" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && return 1
-  if echo "$d" | grep -qiE '(^localhost$|\.local$|\.localdomain$|\.lan$|\.internal$|example\.com|dummy-host|vicibox\.local)'; then
-    return 1
-  fi
-  return 0
-}
-
-extract_cert_domains() {
-  local cert="$1"
-  [[ -f "$cert" ]] || return 0
-  if command -v openssl >/dev/null 2>&1; then
-    openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null \
-      | grep -oE 'DNS:[^, ]+' | sed 's/^DNS://; s/^\*\.//' || true
-    openssl x509 -in "$cert" -noout -subject 2>/dev/null \
-      | sed -n 's/.*CN[[:space:]]*=[[:space:]]*\([^/,[:space:]]*\).*/\1/p' | sed 's/^\*\.//' || true
-  fi
-}
-
-echo "=================================================="
-echo "   VoIPCentra WebPhone v3.0 - One-Command Setup   "
-echo "=================================================="
-
-# 1. Root & dependency check
-if [[ $EUID -ne 0 ]]; then
-  echo "[ERROR] Please run this installer as root."
-  exit 1
+SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WEBROOT="/srv/www/htdocs/agc"
+if [[ ! -d "$WEBROOT" && -d /var/www/html/agc ]]; then
+    WEBROOT="/var/www/html/agc"
 fi
 
-for cmd in git curl; do
-  if ! command -v "$cmd" >/dev/null 2>&1; then
-    echo "[ERROR] Required command '$cmd' is not installed."
-    exit 1
-  fi
-done
+# Explicitly supported isolated test directory only
+if [[ "${VOIPCENTRA_TEST_MODE:-}" == "1" ]]; then
+    WEBROOT="${VOIPCENTRA_TEST_ROOT:?Set VOIPCENTRA_TEST_ROOT to an existing private test directory.}"
 
-# 2. Auto-detect VICIdial AGC directory
-if [[ -d "/srv/www/htdocs/agc" ]]; then
-  AGC_DIR="/srv/www/htdocs/agc"
-elif [[ -d "/var/www/html/agc" ]]; then
-  AGC_DIR="/var/www/html/agc"
-else
-  echo "[ERROR] VICIdial agc directory not found (/srv/www/htdocs/agc or /var/www/html/agc)."
-  exit 1
-fi
-
-# 3. Auto-detect Web Server user:group
-if id "wwwrun" >/dev/null 2>&1; then
-  WEB_OWNER="wwwrun:www"
-elif id "www-data" >/dev/null 2>&1; then
-  WEB_OWNER="www-data:www-data"
-elif id "apache" >/dev/null 2>&1; then
-  WEB_OWNER="apache:apache"
-else
-  WEB_OWNER="root:root"
-fi
-
-# 4. Clone VoIPCentra WebPhone v3.0
-echo "[1/5] Downloading VoIPCentra WebPhone ($BRANCH)..."
-git clone --quiet --depth 1 -b "$BRANCH" "$REPO_URL" "$TMP_DIR"
-
-if [[ ! -f "$TMP_DIR/src/viciphone.php" ]]; then
-  echo "[ERROR] src/viciphone.php not found in repository."
-  exit 1
-fi
-
-# 5. Backup existing folder & deploy
-TARGET="$AGC_DIR/viciphone"
-if [[ -d "$TARGET" ]]; then
-  BACKUP="${TARGET}_backup_$(date +%Y%m%d_%H%M%S)"
-  echo "[2/5] Backing up existing viciphone folder -> $BACKUP"
-  mv "$TARGET" "$BACKUP"
-else
-  echo "[2/5] Fresh installation (no existing viciphone folder)."
-fi
-
-echo "[3/5] Installing files to $TARGET..."
-mkdir -p "$TARGET"
-cp -a "$TMP_DIR/." "$TARGET/"
-rm -rf "$TARGET/.git"
-
-chown -R "$WEB_OWNER" "$TARGET"
-find "$TARGET" -type d -exec chmod 755 {} +
-find "$TARGET" -type f -exec chmod 644 {} +
-
-# Prepare MySQL helper
-MYSQL_BIN=$(command -v mysql || command -v mariadb || true)
-DB_READY=0
-if [[ -f "/etc/astguiclient.conf" && -n "$MYSQL_BIN" ]]; then
-  get_conf() {
-    grep -E "^[[:space:]]*$1[[:space:]]*=>" /etc/astguiclient.conf 2>/dev/null \
-      | head -n1 | sed -E 's/^[^=]*=>[[:space:]]*//; s/[[:space:]]*$//' || true
-  }
-  DB_HOST=$(get_conf "VARDB_server")
-  DB_NAME=$(get_conf "VARDB_database")
-  DB_USER=$(get_conf "VARDB_user")
-  DB_PASS=$(get_conf "VARDB_pass")
-  DB_PORT=$(get_conf "VARDB_port")
-
-  DB_HOST="${DB_HOST:-localhost}"
-  DB_NAME="${DB_NAME:-asterisk}"
-  DB_PORT="${DB_PORT:-3306}"
-  [[ -n "$DB_USER" ]] && DB_READY=1
-fi
-
-run_sql() {
-  if [[ -n "${DB_PASS:-}" ]]; then
-    MYSQL_PWD="$DB_PASS" "$MYSQL_BIN" -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME" -Nse "$1"
-  else
-    "$MYSQL_BIN" -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME" -Nse "$1"
-  fi
-}
-
-# 6. Auto-detect real public FQDN (ignores vicibox.local / localhost)
-FQDN=""
-
-# 6a. Manual argument if provided
-if [[ -n "$INPUT_FQDN" ]]; then
-  CAND=$(echo "$INPUT_FQDN" | sed -E 's|^https?://||; s|/.*$||; s|:.*$||' | tr -cd 'A-Za-z0-9.-')
-  is_valid_fqdn "$CAND" && FQDN="$CAND"
-fi
-
-# 6b. Read real domain from active Apache / Asterisk SSL certificates
-if [[ -z "$FQDN" ]]; then
-  CERT_FILES=$(grep -hRiE '^[[:space:]]*(SSLCertificateFile|tlscertfile)[[:space:]]*=?[[:space:]]*' \
-    /etc/apache2/vhosts.d/ /etc/apache2/sites-enabled/ /etc/httpd/conf.d/ /etc/asterisk/http.conf 2>/dev/null \
-    | sed -E 's/^[[:space:]]*(SSLCertificateFile|tlscertfile)[[:space:]]*=?[[:space:]]*//I; s/["'\'']//g; s/[;#].*$//; s/[[:space:]].*$//' \
-    | sort -u || true)
-
-  while IFS= read -r cert; do
-    [[ -z "$cert" ]] && continue
-    while IFS= read -r cand; do
-      cand=$(echo "$cand" | tr -cd 'A-Za-z0-9.-')
-      if is_valid_fqdn "$cand"; then
-        FQDN="$cand"
-        break 2
-      fi
-    done < <(extract_cert_domains "$cert")
-  done <<< "$CERT_FILES"
-fi
-
-# 6c. Check Let's Encrypt / Dehydrated / acme.sh certificate folders
-if [[ -z "$FQDN" ]]; then
-  for cert_dir in /etc/letsencrypt/live /etc/dehydrated/certs /etc/ssl/acme /root/.acme.sh; do
-    [[ -d "$cert_dir" ]] || continue
-    while IFS= read -r d; do
-      cand=$(echo "$d" | sed 's/_ecc$//' | tr -cd 'A-Za-z0-9.-')
-      if is_valid_fqdn "$cand"; then
-        FQDN="$cand"
-        break 2
-      fi
-    done < <(find "$cert_dir" -mindepth 1 -maxdepth 1 \( -type d -o -type l \) ! -name "README" -printf "%f\n" 2>/dev/null || true)
-  done
-fi
-
-# 6d. Check Apache ServerName / ServerAlias (excluding *.local)
-if [[ -z "$FQDN" ]]; then
-  while IFS= read -r cand; do
-    cand=$(echo "$cand" | sed 's/:.*//' | tr -cd 'A-Za-z0-9.-')
-    if is_valid_fqdn "$cand"; then
-      FQDN="$cand"
-      break
+    if [[ ! "$WEBROOT" =~ ^/tmp/voipcentra-dual-[A-Za-z0-9._-]+$ ||
+          "$WEBROOT" == *..* || -L "$WEBROOT" ]]; then
+        echo "SAFETY STOP: Invalid isolated test directory."
+        exit 1
     fi
-  done < <(grep -hRiE '^[[:space:]]*(ServerName|ServerAlias)[[:space:]]+' \
-    /etc/apache2/vhosts.d/ /etc/httpd/conf.d/ /etc/apache2/sites-enabled/ 2>/dev/null \
-    | awk '{for(i=2;i<=NF;i++) print $i}' | sort -u || true)
+
+fi
+TARGET="$WEBROOT/VoIPCentra-WebPhone"
+MODE="${1---check}"
+if (( $# > 1 )); then
+    echo "ERROR: Use one installer mode only. See --help." >&2
+    exit 2
+fi
+case "$MODE" in
+    --install|--install-voipcentra|--install-original|--install-both|--backup)
+        if [[ "${VOIPCENTRA_TEST_MODE:-}" != "1" ]]; then
+            echo "SAFETY STOP: Installation and installer backups are isolated-test only." >&2
+            exit 1
+        fi
+        ;;
+esac
+
+# Acquire a secure shared lock before entering installation modes.
+# Child installers inherit the verified FD 9.
+if [[ "${VOIPCENTRA_TEST_MODE:-}" == "1" &&
+      "${VOIPCENTRA_LOCK_INHERITED:-}" != "1" ]]; then
+    case "$MODE" in
+        --install|--install-voipcentra|--install-original|--install-both|--backup)
+            exec python3 "$SOURCE/scripts/secure-deployment-lock.py" \
+                "$WEBROOT" bash "$SOURCE/install.sh" "$@"
+            ;;
+    esac
 fi
 
-# 6e. Check VICIdial DB web_socket_url (e.g. wss://domain.com:8089/ws)
-if [[ -z "$FQDN" && "$DB_READY" -eq 1 ]]; then
-  WS_URLS=$(run_sql "SELECT web_socket_url FROM servers WHERE web_socket_url LIKE 'wss://%' UNION SELECT external_web_socket_url FROM servers WHERE external_web_socket_url LIKE 'wss://%';" 2>/dev/null || true)
-  while IFS= read -r ws; do
-    cand=$(echo "$ws" | sed -E 's|^wss?://||; s|[:/].*$||' | tr -cd 'A-Za-z0-9.-')
-    if is_valid_fqdn "$cand"; then
-      FQDN="$cand"
-      break
+check() {
+    echo "=== VoIPCentra WebPhone Preflight ==="
+
+    for tool in php; do
+        command -v "$tool" >/dev/null || {
+            echo "ERROR: Missing $tool"
+            exit 1
+        }
+    done
+
+    [[ -d "$WEBROOT" ]] || {
+        echo "ERROR: VICIdial web directory missing"
+        exit 1
+    }
+
+    for file in \
+        src/viciphone.php \
+        src/vp_template.php \
+        src/css/voipcentra.css \
+        src/images/voipcentra-logo.svg
+    do
+        [[ -s "$SOURCE/$file" ]] || {
+            echo "ERROR: Missing $file"
+            exit 1
+        }
+        echo "OK: $file"
+    done
+
+    php -l "$SOURCE/src/viciphone.php"
+    php -l "$SOURCE/src/vp_template.php"
+
+    if [[ -e "$TARGET" || -L "$TARGET" ]]; then
+        echo "EXISTING INSTALLATION: $TARGET"
+    else
+        echo "FRESH INSTALLATION POSSIBLE: $TARGET"
     fi
-  done <<< "$WS_URLS"
-fi
 
-# 6f. Check system hostname
-if [[ -z "$FQDN" ]]; then
-  HOST_FQDN=$(hostname -f 2>/dev/null | tr -cd 'A-Za-z0-9.-' || true)
-  is_valid_fqdn "$HOST_FQDN" && FQDN="$HOST_FQDN"
-fi
+    echo "PREFLIGHT PASSED"
+}
 
-# 6g. Interactive prompt fallback
-if [[ -z "$FQDN" && -r /dev/tty ]]; then
-  read -r -p "Enter your server FQDN (e.g. dialer.domain.com): " INPUT_TTY </dev/tty
-  CAND=$(echo "$INPUT_TTY" | sed -E 's|^https?://||; s|/.*$||; s|:.*$||' | tr -cd 'A-Za-z0-9.-')
-  is_valid_fqdn "$CAND" && FQDN="$CAND"
-fi
+case "$MODE" in
+    --check)
+        check
+        echo "READ ONLY: No changes made."
+        ;;
 
-if [[ -z "$FQDN" ]]; then
-  echo "[WARN] Could not auto-detect a valid public FQDN."
-  echo "       Set Webphone URL manually in Admin -> System Settings:"
-  echo "       https://YOUR-DOMAIN/agc/viciphone/src/viciphone.php"
-  exit 0
-fi
+    --dry-run)
+        check
+        echo
+        echo "=== INSTALLATION PREVIEW ==="
+        if [[ -e "$TARGET" || -L "$TARGET" ]]; then
+            echo "SKIP: Existing installation will not be overwritten."
+        else
+            echo "PLAN: Copy WebPhone files into $TARGET"
+            echo "PLAN: Preserve approved Premium v1.0 defaults."
+        fi
+        echo "VICIdial DB / SIP / WebRTC: No changes planned."
+        ;;
 
-WEBPHONE_URL="https://${FQDN}/agc/viciphone/src/viciphone.php"
+    --install)
+        [[ "${VOIPCENTRA_TEST_MODE:-}" == "1" ]] || {
+            echo "SAFETY STOP: Development installation is test-only."
+            exit 1
+        }
 
-# 7. Auto-update VICIdial System Settings -> Webphone URL
-echo "[4/5] Updating VICIdial System Settings -> Webphone URL..."
-if [[ "$DB_READY" -eq 1 ]]; then
-  if run_sql "UPDATE system_settings SET webphone_url='${WEBPHONE_URL}';" 2>/dev/null; then
-    SAVED_URL=$(run_sql "SELECT webphone_url FROM system_settings LIMIT 1;" 2>/dev/null || true)
-    echo "      [OK] Database updated: $SAVED_URL"
-  else
-    echo "      [WARN] Could not auto-update DB. Set manually in Admin -> System Settings:"
-    echo "             $WEBPHONE_URL"
-  fi
-else
-  echo "      [WARN] /etc/astguiclient.conf or mysql client not found. Set manually:"
-  echo "             $WEBPHONE_URL"
-fi
+        for tool in git tar mktemp; do
+            command -v "$tool" >/dev/null || { echo "ERROR: Missing $tool" >&2; exit 1; }
+        done
+        [[ "$(git -C "$SOURCE" rev-parse --show-toplevel)" == "$SOURCE" ]] || {
+            echo "ERROR: Installation requires the root of a committed Git checkout." >&2
+            exit 1
+        }
 
-# 8. Live HTTP verification
-echo "[5/5] Verifying live WebPhone URL..."
-HTTP_CODE=$(curl -sk --connect-timeout 8 -o /dev/null -w "%{http_code}" "$WEBPHONE_URL" || true)
-HTTP_CODE="${HTTP_CODE:-000}"
-echo "      URL         : $WEBPHONE_URL"
-echo "      HTTP Status : $HTTP_CODE"
+        PUBLISH_HELPER="$SOURCE/scripts/atomic-publish.py"
+        PERMISSIONS_HELPER="$SOURCE/scripts/prepare-web-permissions.sh"
+        source "$SOURCE/scripts/deployment-lock.sh"
+        voipcentra_acquire_lock "$WEBROOT" || exit 1
 
-if [[ "$HTTP_CODE" == "200" ]]; then
-  echo "=================================================="
-  echo "  SUCCESS! VoIPCentra WebPhone is installed."
-  echo "  Please LOGOUT and LOGIN again on the Agent UI."
-  echo "=================================================="
-else
-  echo "=================================================="
-  echo "  [WARN] Files installed, but HTTP status is $HTTP_CODE."
-  echo "  Verify SSL and DNS for $FQDN point to this server."
-  echo "=================================================="
-fi
+        check
+
+        if [[ -e "$TARGET" || -L "$TARGET" ]]; then
+            echo "SAFETY STOP: Existing installation detected."
+            echo "No files changed: $TARGET"
+            exit 1
+        fi
+
+        echo "Installing VoIPCentra WebPhone..."
+        STAGING="$(mktemp -d "$WEBROOT/.voipcentra-install.XXXXXXXX")"
+        trap 'rm -rf -- "$STAGING"' EXIT
+
+        # Install tracked repository files only.
+        # Refuse dirty source changes to avoid deploying an unreviewed mix.
+        if [[ -n "$(git -C "$SOURCE" status --porcelain --untracked-files=no)" ]]; then
+            echo "ERROR: Tracked source files have uncommitted changes."
+            echo "Commit or restore changes before installation."
+            exit 1
+        fi
+
+        git -C "$SOURCE" archive --format=tar HEAD |
+            tar -C "$STAGING" -xf -
+
+        # A runtime access log must not be shipped with the phone.
+        rm -f -- "$STAGING/src/debug/viciphone_access.log"
+        find "$STAGING/src" -type f -name '*.php' -exec bash -c '
+            for file; do php -l "$file" || exit 1; done
+        ' bash {} +
+
+        if [[ -e "$TARGET" || -L "$TARGET" ]]; then
+            echo "SAFETY STOP: Target appeared during installation."
+            exit 1
+        fi
+
+        # Transaction markers are permitted only in isolated test mode.
+        if [[ -n "${VOIPCENTRA_TRANSACTION_ID:-}" ]]; then
+            [[ "${VOIPCENTRA_TEST_MODE:-}" == "1" &&
+               "$VOIPCENTRA_TRANSACTION_ID" =~ ^[0-9a-f]{32}$ ]] || {
+                echo "SAFETY STOP: Invalid deployment transaction."
+                exit 1
+            }
+
+            printf '%s\n' "$VOIPCENTRA_TRANSACTION_ID" > "$STAGING/.voipcentra-transaction-id"
+
+            echo "PASS: Premium transaction marker prepared."
+        fi
+
+        bash "$PERMISSIONS_HELPER" "$STAGING"
+        python3 "$PUBLISH_HELPER" "$STAGING" "$TARGET"
+        trap - EXIT
+
+        echo "INSTALLATION COMPLETE: $TARGET"
+        echo "VICIdial integration must be configured and tested separately."
+        ;;
+
+    --install-voipcentra)
+        [[ "${VOIPCENTRA_TEST_MODE:-}" == "1" ]] || {
+            echo "SAFETY STOP: Dual installer development is test-only."
+            exit 1
+        }
+        bash "$SOURCE/install.sh" --install
+        ;;
+
+    --install-original)
+        [[ "${VOIPCENTRA_TEST_MODE:-}" == "1" ]] || {
+            echo "SAFETY STOP: Original installation is test-only."
+            exit 1
+        }
+        bash "$SOURCE/scripts/install-original-viciphone.sh"
+        ;;
+
+    --install-both)
+        [[ "${VOIPCENTRA_TEST_MODE:-}" == "1" ]] || {
+            echo "SAFETY STOP: Dual installation is test-only."
+            exit 1
+        }
+        echo "=== DUAL WEBPHONE PREFLIGHT ==="
+
+        # Shared lock inherited by both child installers.
+        source "$SOURCE/scripts/deployment-lock.sh"
+        voipcentra_acquire_lock "$WEBROOT" || exit 1
+
+        PREMIUM_TARGET="$WEBROOT/VoIPCentra-WebPhone"
+        ORIGINAL_TARGET="$WEBROOT/ViciPhone"
+
+        if [[ -e "$PREMIUM_TARGET" || -L "$PREMIUM_TARGET" ]]; then
+            echo "SAFETY STOP: Premium installation already exists."
+            exit 1
+        fi
+
+        if [[ -e "$ORIGINAL_TARGET" || -L "$ORIGINAL_TARGET" ]]; then
+            echo "SAFETY STOP: Original installation already exists."
+            exit 1
+        fi
+
+        # Verify or fetch Original ViciPhone before deploying either phone.
+        # The path must match scripts/install-original-viciphone.sh.
+        ORIGINAL_SOURCE="$WEBROOT/.viciphone-original-source"
+
+        if ! bash "$SOURCE/scripts/fetch-original-viciphone.sh" "$ORIGINAL_SOURCE"; then
+            echo "SAFETY STOP: Original ViciPhone source verification failed."
+            echo "No WebPhone deployment started."
+            exit 1
+        fi
+
+        # Unique identifier for this isolated dual-install transaction.
+        VOIPCENTRA_TRANSACTION_ID="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+        export VOIPCENTRA_TRANSACTION_ID
+
+        JOURNAL_HELPER="$SOURCE/scripts/transaction-journal.py"
+
+        journal_state() {
+            VOIPCENTRA_TEST_MODE=1 python3 "$JOURNAL_HELPER"                 "$WEBROOT" "$VOIPCENTRA_TRANSACTION_ID" "$1"
+        }
+
+        echo "TRANSACTION ID: $VOIPCENTRA_TRANSACTION_ID"
+        journal_state STARTED || exit 1
+        echo "PREFLIGHT PASS: Both destinations available."
+        echo "Installing VoIPCentra Premium..."
+        if ! bash "$SOURCE/install.sh" --install; then
+            journal_state FAILED || true
+            echo "DUAL INSTALL FAILED: Premium deployment."
+            exit 1
+        fi
+
+        journal_state PREMIUM_INSTALLED || exit 1
+
+        # Test-only simulated failure after Premium deployment.
+        # Never permitted outside isolated test mode.
+        if [[ "${VOIPCENTRA_TEST_MODE:-}" == "1" &&
+              "${VOIPCENTRA_TEST_FAIL_ORIGINAL:-}" == "1" ]]; then
+            echo "SIMULATED FAILURE: Original deployment deliberately stopped."
+            journal_state FAILED || true
+            echo "PARTIAL INSTALLATION: Premium may already be deployed."
+            exit 77
+        fi
+
+        echo "Installing Original ViciPhone 3.0..."
+        if ! bash "$SOURCE/scripts/install-original-viciphone.sh"; then
+            journal_state FAILED || true
+            echo "DUAL INSTALL FAILED: Original deployment."
+            exit 1
+        fi
+
+        journal_state ORIGINAL_INSTALLED || exit 1
+        journal_state COMPLETE || exit 1
+
+        echo "DUAL INSTALLATION COMPLETE"
+        ;;
+
+    --menu)
+        bash "$SOURCE/scripts/installer-menu.sh"
+        ;;
+
+    --check-compatibility)
+        echo "=== UNIVERSAL SERVER COMPATIBILITY ==="
+        bash "$SOURCE/scripts/check-server-compatibility.sh"
+        ;;
+
+    --check-vicidial)
+        if [[ "${VOIPCENTRA_TEST_MODE:-}" == "1" ]]; then
+            echo "SAFETY STOP: Isolated installation checks do not connect to a VICIdial database." >&2
+            exit 1
+        fi
+        check
+        echo
+        echo "=== VICIDIAL INTEGRATION ==="
+        bash "$SOURCE/scripts/check-vicidial-integration.sh"
+        ;;
+
+    --backup)
+        source "$SOURCE/scripts/deployment-lock.sh"
+        voipcentra_acquire_lock "$WEBROOT" || exit 1
+        [[ -d "$TARGET" && ! -L "$TARGET" ]] || {
+            echo "ERROR: Existing test installation not found." >&2
+            exit 1
+        }
+        umask 077
+        BACKUP_DIR="$(mktemp -d "$WEBROOT/.voipcentra-backup.XXXXXXXX")"
+        trap 'rm -rf -- "$BACKUP_DIR"' EXIT
+        BACKUP="$BACKUP_DIR/VoIPCentra-WebPhone.tar.gz"
+        tar -czf "$BACKUP" -C "$WEBROOT" VoIPCentra-WebPhone
+        tar -tzf "$BACKUP" >/dev/null
+        trap - EXIT
+        echo "BACKUP VERIFIED: $BACKUP"
+        ;;
+
+    -h|--help)
+        echo "Usage: bash install.sh [--check|--dry-run|--check-compatibility|--check-vicidial|--menu|--backup|--install|--install-voipcentra|--install-original|--install-both]"
+        echo "Production installation is disabled. No-argument default: --check."
+        ;;
+
+    *)
+        echo "Unknown argument. Use --help. Nothing installed." >&2
+        exit 1
+        ;;
+esac

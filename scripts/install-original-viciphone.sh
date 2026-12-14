@@ -4,8 +4,8 @@ set -euo pipefail
 # VoIPCentra Original ViciPhone 3.0 Installer
 # Development version: isolated test installation only.
 
-SOURCE="/tmp/ViciPhone-Original-v2.2-Fresh"
-WEBROOT="${VOIPCENTRA_TEST_ROOT:-/tmp/voipcentra-dual-v2.2-test}"
+WEBROOT="${VOIPCENTRA_TEST_ROOT:-}"
+SOURCE="$WEBROOT/.viciphone-original-source"
 TARGET="$WEBROOT/ViciPhone"
 EXPECTED_COMMIT="24e98fccfa7b7079fff970e02fca5f002ac1f2cc"
 
@@ -23,7 +23,7 @@ echo "=== ORIGINAL VICIPHONE 3.0 INSTALLER ==="
     exit 1
 }
 
-for tool in git php tar mktemp; do
+for tool in git php tar mktemp python3; do
     command -v "$tool" >/dev/null || {
         echo "ERROR: Missing dependency: $tool"
         exit 1
@@ -43,6 +43,11 @@ PUBLISH_HELPER="$SCRIPT_DIR/atomic-publish.py"
 PERMISSIONS_HELPER="$SCRIPT_DIR/prepare-web-permissions.sh"
 source "$SCRIPT_DIR/deployment-lock.sh"
 voipcentra_acquire_lock "$WEBROOT" || exit 1
+
+if [[ -e "$TARGET" || -L "$TARGET" ]]; then
+    echo "SAFETY STOP: Installation already exists."
+    exit 1
+fi
 
 # Fetch or verify the exact approved upstream revision.
 
@@ -68,7 +73,6 @@ COMMIT="$(git -C "$SOURCE" rev-parse HEAD)"
     exit 1
 }
 
-mkdir -p "$WEBROOT"
 
 STAGING="$(mktemp -d "$WEBROOT/.viciphone-stage.XXXXXXXX")"
 trap 'rm -rf -- "$STAGING"' EXIT

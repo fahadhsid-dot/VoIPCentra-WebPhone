@@ -33,6 +33,9 @@ EXPECTED_TX="${2:-}"
 # Recovery must not run concurrently with deployment.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/deployment-lock.sh"
+if [[ "${VOIPCENTRA_LOCK_INHERITED:-}" != "1" ]]; then
+    exec python3 "$SCRIPT_DIR/secure-deployment-lock.py" "$ROOT" bash "$0" "$@"
+fi
 voipcentra_acquire_lock "$ROOT" || exit 1
 
 PREMIUM="$ROOT/VoIPCentra-WebPhone"

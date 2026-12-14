@@ -1,67 +1,34 @@
-# VoIPCentra Premium - Development Installation Guide
+# VoIPCentra WebPhone v3.0: safe installer
 
-**WebPhone v3.0 / Universal Installer v2.9 DEV.**
+**Production installation is disabled.** This is the Linux/VICIdial WebPhone, not the VCPhone Windows softphone. Use a Git checkout at a reviewed commit. Do not run a downloaded script by itself or use the old positional domain / one-command production installer.
 
-**Production installation is disabled.**
+## Read-only modes
 
-Historical Premium v1.0 instructions below are legacy reference
-material and are not approved production deployment steps.
+- `bash install.sh` or `bash install.sh --check`: inspect AGC path and lint the required PHP entry points.
+- `bash install.sh --dry-run`: show the Premium target and whether it already exists. No downloads, locks, copies, chmod, DB queries or configuration writes.
+- `bash install.sh --check-compatibility`: report local software and channel types; not a compatibility or call certification.
+- `bash install.sh --check-vicidial`: explicitly query an existing VICIdial database using the local MySQL client. SELECT only. Not part of installation; disabled in isolated test mode.
+- `bash install.sh --help`: all options. Invalid options and positional domains fail without changes.
 
-Development installation requires VOIPCENTRA_TEST_MODE=1
-and an isolated /tmp/voipcentra-dual-* test directory.
+## Isolated Linux fixture
 
-Available modes:
-- --install-voipcentra
-- --install-original
-- --install-both
+Use an ordinary user, a trusted committed checkout, Bash, Git, PHP CLI, Python 3, tar, flock, and a local filesystem supporting atomic no-replace rename. Original/Both requires GitHub access for the pinned upstream commit on first fetch.
 
-No automatic changes to live VICIdial, Asterisk, SIP
-or WebRTC configuration are supported.
-
-AGPL compliance, source attribution and real calling tests
-must be verified before production release.
-
----
-
-# VoIPCentra WebPhone Premium v1.0
-
-Website: https://voipcentra.net
-
-Based on ViciPhone v3.0.
-
-## Installation
-
-Clone the v3.0 GitHub branch into the VICIdial agc directory.
-Premium CSS, logo and PHP template are already included.
-
-## Installer commands
-
-**LEGACY COMMAND WARNING:** The commands in this section are historical reference only. In particular, `bash install.sh --install` is blocked outside isolated test mode. Do not bypass production safeguards.
-
-
-
-bash install.sh --check
+```bash
+export VOIPCENTRA_TEST_ROOT="$(mktemp -d /tmp/voipcentra-dual-XXXXXXXX)"
+export VOIPCENTRA_TEST_MODE=1
 bash install.sh --dry-run
+bash install.sh --install-voipcentra
 bash install.sh --backup
-bash install.sh --install
+```
 
-Existing installations are never overwritten.
-VICIdial database, SIP, WebRTC and AI bot configuration are separate.
+For Original or Both, use a new empty root. The destinations are `VoIPCentra-WebPhone` and `ViciPhone` inside the test root; existing destinations are never replaced. `--backup` creates a private verified archive of the installed test Premium folder. A test lock file and, for Original/Both, a verified upstream cache may remain inside the fixture. Do not serve the fixture or use its installer as a production deployment procedure.
 
-## License
+If a dual transaction fails after Premium and before Original, keep the journal and both paths intact. For the supported FAILED transaction shape, the existing recovery helper moves the matching Premium directory aside, without deleting it:
 
-Retain upstream ViciPhone AGPL license and copyright notices.
+```bash
+VOIPCENTRA_TEST_RECOVERY_ACK=RECOVER_TEST_PREMIUM \
+  bash scripts/recover-dual-install.sh "$VOIPCENTRA_TEST_ROOT" "<transaction-id>"
+```
 
-## VICIdial integration check
-
-Run this read-only command to inspect the current WebPhone URL, enabled phone count and user-group URL overrides:
-
-    bash install.sh --check-vicidial
-
-This check does not modify the VICIdial database or SIP/WebRTC settings.
-
-## Universal compatibility check v2.0
-
-Run: bash install.sh --check-compatibility
-
-Reports ViciBox release, PHP, Asterisk, SIP modules and active channel technologies. Detection does not certify versions 9-13 or modify server configuration.
+Any other partial state requires manual review of the test fixture. No database settings, live WebPhone URL, Asterisk, SIP, or WebRTC configuration are written. Before a separate production release, validate credential transport and server logs, TLS/WSS, real calls and rollback on the target version, and upstream AGPL notices.
