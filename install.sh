@@ -86,12 +86,15 @@ check() {
 }
 
 case "$MODE" in
-    --install-production)
+    --install-production|--install-production-files-only)
         if [[ "${VOIPCENTRA_TEST_MODE:-}" == "1" || "$EUID" != "0" ]]; then
             echo "SAFETY STOP: Production mode requires root and no test-mode flags." >&2
             exit 1
         fi
-        exec python3 "$SOURCE/scripts/install-production.py"
+        if [[ "$MODE" == "--install-production-files-only" ]]; then
+            exec python3 -B "$SOURCE/scripts/install-production.py" --files-only
+        fi
+        exec python3 -B "$SOURCE/scripts/install-production.py"
         ;;
 
     --check)
@@ -319,8 +322,8 @@ case "$MODE" in
         ;;
 
     -h|--help)
-        echo "Usage: bash install.sh [--check|--dry-run|--check-compatibility|--check-vicidial|--menu|--backup|--install|--install-voipcentra|--install-original|--install-both|--install-production]"
-        echo "Production requires explicit --install-production; agent traffic is never switched automatically."
+        echo "Usage: bash install.sh [--check|--dry-run|--check-compatibility|--check-vicidial|--menu|--backup|--install|--install-voipcentra|--install-original|--install-both|--install-production|--install-production-files-only]"
+        echo "Use --install-production for standalone HTTPS-verified auto-config, or --install-production-files-only to leave VICIdial unchanged."
         ;;
 
     *)

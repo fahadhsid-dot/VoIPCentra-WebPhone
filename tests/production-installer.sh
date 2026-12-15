@@ -21,12 +21,12 @@ bash install.sh --check
 bash install.sh --dry-run
 [[ ! -e "$target" ]]
 VOIPCENTRA_TEST_MODE=1 VOIPCENTRA_TEST_ROOT=/tmp/voipcentra-dual-fixture \
-    refuse bash install.sh --install-production
+    refuse bash install.sh --install-production-files-only
 chmod g+w "$root"
-refuse bash install.sh --install-production
+refuse bash install.sh --install-production-files-only
 chmod g-w "$root"
 ln -s viciphone "$target"
-refuse bash install.sh --install-production
+refuse bash install.sh --install-production-files-only
 [[ -L "$target" ]]
 unlink "$target"
 
@@ -34,10 +34,10 @@ unlink "$target"
 mkdir -p "$INSTALL_FIXTURE/fake-bin"
 printf '#!/bin/sh\nexit 1\n' > "$INSTALL_FIXTURE/fake-bin/php"
 chmod +x "$INSTALL_FIXTURE/fake-bin/php"
-PATH="$INSTALL_FIXTURE/fake-bin:$PATH" refuse bash install.sh --install-production
+PATH="$INSTALL_FIXTURE/fake-bin:$PATH" refuse bash install.sh --install-production-files-only
 [[ ! -e "$target" && -z "$(find "$root" -name '.voipcentra-install-*')" ]]
 
-bash install.sh --install-production
+bash install.sh --install-production-files-only
 [[ -s "$target/src/viciphone.php" && -s "$target/LICENSE" ]]
 grep -F "$(git rev-parse HEAD)" "$target/SOURCE-COMMIT.txt"
 [[ ! -e "$target/src/debug/viciphone_access.log" && ! -e "$target/.git" &&
@@ -45,7 +45,7 @@ grep -F "$(git rev-parse HEAD)" "$target/SOURCE-COMMIT.txt"
 [[ "$(stat -c '%u:%g:%a' "$target")" == "0:0:755" ]]
 [[ "$(stat -c '%u:%g:%a' "$target/src/viciphone.php")" == "0:0:644" ]]
 [[ "$(cat "$root/viciphone/sentinel")" == 'old webphone' ]]
-refuse bash install.sh --install-production
+refuse bash install.sh --install-production-files-only
 [[ -z "$(find "$root" -name '.voipcentra-install-*')" ]]
 echo 'PASS: actual production CLI, disposable webroot, rollback on failed lint, no replacement or traffic change.'
 NAMESPACE

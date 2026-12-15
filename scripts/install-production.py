@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Explicit, fresh WebPhone install. Never changes VICIdial configuration."""
+"""Side-by-side WebPhone install and guarded standalone URL setup."""
 import ctypes
 import os
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
@@ -9,6 +10,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+
+import system_webphone_url as system_url
 
 ROOTS = (Path("/srv/www/htdocs/agc"), Path("/var/www/html/agc"))
 TARGET = "VoIPCentra-WebPhone"
@@ -91,8 +94,9 @@ def publish(stage, root, root_fd):
 
 
 def main():
-    if len(sys.argv) != 1:
+    if sys.argv[1:] not in ([], ["--files-only"]):
         raise RuntimeError("Use bash install.sh --install-production (no positional arguments)")
+    files_only = sys.argv[1:] == ["--files-only"]
     if os.geteuid() != 0 or os.environ.get("VOIPCENTRA_TEST_MODE") == "1":
         raise RuntimeError("Production mode requires root and must not use test mode")
     os.umask(0o077)
@@ -107,28 +111,51 @@ def main():
     commit = git(source, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
     root = find_webroot()
     target = root / TARGET
+    settings = system_url.read_local_db() if not files_only else None
+    domains = system_url.domain_candidates() if not files_only else None
     if os.path.lexists(str(target)):
-        raise RuntimeError("Destination already exists; nothing overwritten: {}".format(target))
-    root_fd = os.open(str(root), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        # The wrapper stays 0700 even after the ready-to-publish child becomes readable.
-        with tempfile.TemporaryDirectory(prefix=".voipcentra-install-", dir=str(root)) as work:
-            stage = Path(work) / "payload"
-            stage.mkdir()
-            stage_payload(source, commit, stage)
-            publish(stage, root, root_fd)
-    finally:
-        os.close(root_fd)
-    print("INSTALLED FILES ONLY: {}".format(target))
-    print("SOURCE COMMIT: " + commit)
-    print("No VICIdial, database, Apache, Asterisk, SIP or WebRTC settings were changed.")
-    print("Before routing any agent traffic: validate HTTPS/WSS, log redaction and test calls.")
-    print("Manual pilot URL: https://<your-vicidial-host>/agc/VoIPCentra-WebPhone/src/viciphone.php")
+        if files_only or target.is_symlink() or not target.is_dir():
+            raise RuntimeError("Destination already exists; nothing overwritten: {}".format(target))
+        # Permit resuming URL setup for this install without overwriting its files.
+        system_url.check_trusted_payload(target / "src")
+        if (target / "SOURCE-COMMIT.txt").is_symlink():
+            raise RuntimeError("Existing WebPhone is not eligible for automatic URL setup")
+        marker = target / "SOURCE-COMMIT.txt"
+        if (not marker.is_file() or marker.stat().st_size > 200 or not re.fullmatch(
+                r"https://github\.com/fahadhsid-dot/VoIPCentra-WebPhone/tree/[0-9a-f]{40}\n",
+                marker.read_text(encoding="ascii"))):
+            raise RuntimeError("Existing WebPhone is missing the installer source receipt")
+        entry = target / "src/viciphone.php"
+        expected = git(source, "show", commit + ":src/viciphone.php")
+        if (entry.is_symlink() or not entry.is_file() or entry.stat().st_size != len(expected) or
+                entry.read_bytes() != expected):
+            raise RuntimeError("Existing WebPhone entry point differs; nothing overwritten")
+        print("EXISTING WEBPHONE KEPT: {}".format(target), flush=True)
+    else:
+        root_fd = os.open(str(root), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            # The wrapper stays 0700 even after the ready-to-publish child becomes readable.
+            with tempfile.TemporaryDirectory(prefix=".voipcentra-install-", dir=str(root)) as work:
+                stage = Path(work) / "payload"
+                stage.mkdir()
+                stage_payload(source, commit, stage)
+                publish(stage, root, root_fd)
+        finally:
+            os.close(root_fd)
+        print("INSTALLED FILES: {}".format(target), flush=True)
+        print("SOURCE COMMIT: " + commit, flush=True)
+    if files_only:
+        print("FILES ONLY: No VICIdial, database, Apache, Asterisk, SIP or WebRTC settings were changed.")
+        print("Manual pilot URL: https://<your-vicidial-host>" + system_url.URL_PATH)
+    else:
+        domain = system_url.verify_domain(target / "src", domains)
+        system_url.configure(domain, settings)
+        print("Check WSS, appropriate log redaction and calls on this server before going live.")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, RuntimeError, subprocess.SubprocessError, tarfile.TarError) as exc:
+    except (OSError, RuntimeError, subprocess.SubprocessError, tarfile.TarError, ValueError) as exc:
         print("INSTALL STOPPED: " + str(exc), file=sys.stderr)
         sys.exit(1)
