@@ -129,10 +129,10 @@ def quote_option(value):
 
 def build_sql(domain):
     desired = "https://" + domain + URL_PATH
-    # Only an empty or same-domain standard phone URL may be changed automatically.
-    old_paths = ("/agc/viciphone/src/viciphone.php", "/agc/ViciPhone/src/viciphone.php")
-    allowed = [""]
-    allowed.extend(scheme + domain + path for scheme in ("http://", "https://") for path in old_paths)
+    # Replace standard VICIdial phone paths, even when their old host differs.
+    # No query strings, userinfo, or custom paths are eligible for replacement.
+    standard = (r"^https?://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?"
+                r"/agc/(viciphone|ViciPhone|VoIPCentra-WebPhone)(/src)?/viciphone[.]php$")
 
     def sql_bytes(value):
         return "UNHEX('{}')".format(value.encode("ascii").hex())
@@ -145,7 +145,9 @@ SELECT COUNT(*), COALESCE(MAX(webphone_url), '') INTO @settings_total, @before F
 SET @wanted = {wanted};
 UPDATE system_settings SET webphone_url = @wanted
 WHERE @servers_total = 1 AND @settings_total = 1
-  AND CAST(COALESCE(webphone_url, '') AS BINARY) IN ({allowed});
+  AND (COALESCE(webphone_url, '') = ''
+       OR (webphone_url NOT REGEXP '[[:cntrl:]]'
+           AND webphone_url REGEXP {standard}));
 SELECT COUNT(*), COALESCE(MAX(webphone_url), '') INTO @after_count, @after FROM system_settings;
 SELECT CASE
   WHEN @servers_total <> 1 THEN 'NON_STANDALONE'
@@ -156,7 +158,7 @@ SELECT CASE
 END, CASE WHEN CAST(@after AS BINARY) = @wanted AND @servers_total = 1 AND @settings_total = 1
           THEN HEX(@before) ELSE '' END;
 UNLOCK TABLES;
-""".format(wanted=sql_bytes(desired), allowed=", ".join(sql_bytes(value) for value in allowed))
+""".format(wanted=sql_bytes(desired), standard="'" + standard + "'")
 
 
 def configure(domain, settings):
@@ -186,7 +188,7 @@ def configure(domain, settings):
         raise RuntimeError("Database result not confirmed; check the Webphone URL before retrying")
     statuses = {"NON_STANDALONE": "Expected exactly one VICIdial server row",
                 "SETTINGS_COUNT": "Expected exactly one system settings row",
-                "CUSTOM_URL": "Existing Webphone URL is custom or for another domain"}
+                "CUSTOM_URL": "Existing Webphone URL uses a nonstandard path or contains extra parameters"}
     if fields[0] in statuses:
         raise RuntimeError(statuses[fields[0]] + "; URL unchanged")
     if fields[0] not in ("UPDATED", "ALREADY_SET"):

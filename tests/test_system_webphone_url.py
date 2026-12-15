@@ -90,10 +90,14 @@ class DisposableDatabaseTests(unittest.TestCase):
                 self.assertEqual(sql("SELECT webphone_url FROM system_settings", db),
                                  "https://phone.example.org" + app.URL_PATH)
                 app.configure("phone.example.org", settings)
-                sql("UPDATE system_settings SET webphone_url='https://phone.example.org/agc/viciphone/src/viciphone.php';", db)
-                app.configure("phone.example.org", settings)
+                for old in ("https://old.example.org/agc/viciphone/src/viciphone.php",
+                            "http://old.example.org:80/agc/VoIPCentra-WebPhone/src/viciphone.php"):
+                    sql("UPDATE system_settings SET webphone_url='{}';".format(old), db)
+                    app.configure("phone.example.org", settings)
+                    self.assertEqual(sql("SELECT webphone_url FROM system_settings", db),
+                                     "https://phone.example.org" + app.URL_PATH)
                 sql("UPDATE system_settings SET webphone_url='https://other.example.org/custom';", db)
-                with self.assertRaisesRegex(RuntimeError, "custom"):
+                with self.assertRaisesRegex(RuntimeError, "nonstandard"):
                     app.configure("phone.example.org", settings)
                 self.assertEqual(sql("SELECT webphone_url FROM system_settings", db),
                                  "https://other.example.org/custom")
