@@ -17,7 +17,7 @@ Original ViciPhone upstream files remain unmodified.
 
 # Deployment status
 
-See [the current WebPhone installer guide](INSTALL-PREMIUM.md) for the side-by-side installation and pilot rollback. Never replace an existing agent phone
+See [the current WebPhone installer guide](INSTALL-PREMIUM.md) for automatic URL configuration on standalone hosts, files-only mode for clusters, and pilot rollback. Never replace an existing agent phone
 directory or update the cluster WebPhone URL from an isolated test.
 
 Before approving live rollout, validate TLS and WSS, microphone permission,
