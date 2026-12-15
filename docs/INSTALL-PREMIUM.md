@@ -19,12 +19,12 @@ Use a standalone server with a local database, one VICIdial server row, one syst
 ```bash
 git clone https://github.com/fahadhsid-dot/VoIPCentra-WebPhone.git VoIPCentra-WebPhone && \
 cd VoIPCentra-WebPhone && \
-git checkout --detach 49d24c319e0ee71fd986810a864ff288382a8b87 && \
+git checkout --detach d65cccdbae4a621639a6b0bbb51390349538c533 && \
 bash install.sh --dry-run && \
 sudo bash install.sh --install-production
 ```
 
-The installer checks Apache `ServerName` and the system hostname, then verifies that exactly one domain serves a short-lived proof file from this installation over trusted HTTPS and that the WebPhone endpoint responds. No domain argument is needed. It saves and reads back the global VICIdial Webphone URL only on a standalone local database. It updates an empty setting or a standard ViciPhone URL on the same domain. A remote database, more than one server, an ambiguous domain, or an existing custom/different-domain URL stops auto-configuration.
+The installer checks Apache `ServerName` and the system hostname, then verifies that exactly one domain serves a short-lived proof file from this installation over trusted HTTPS and that the WebPhone endpoint responds. No domain argument is needed. It saves and reads back the global VICIdial Webphone URL only on a standalone local database. It updates an empty setting or a standard ViciPhone/WebPhone URL, including a standard URL on an old domain. A remote database, more than one server, an ambiguous domain, or an existing nonstandard URL (custom path or query parameters) stops auto-configuration.
 
 Expected confirmation: `VERIFIED VICIDIAL WEBPHONE URL: https://…/agc/VoIPCentra-WebPhone/src/viciphone.php`. Save the previous URL printed by the installer in case you need to roll back. A failed URL check may leave the new files in place; the command can be rerun after fixing the reported condition. It will not replace any existing phone directory or restart services.
 
